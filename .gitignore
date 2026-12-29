@@ -1,0 +1,19 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+*.db
+*.db-*
+*.sqlite*
+.env
+.env.*
+!.env.example
+cvs/
+.coverage
+htmlcov/
+
+# Personal profile data
+load_profile.py
+
+# Local source backups
+app/discover_backup.py
