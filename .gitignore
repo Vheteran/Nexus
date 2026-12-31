@@ -17,3 +17,6 @@ load_profile.py
 
 # Local source backups
 app/discover_backup.py
+
+# Local database backups
+backups/

@@ -1,6 +1,10 @@
-﻿import os
+import os
 import sqlite3
+from pathlib import Path
 from contextlib import contextmanager
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_DB_PATH = BASE_DIR / "nexus.db"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS facts (
@@ -35,6 +39,12 @@ CREATE TABLE IF NOT EXISTS applications (
   submitted_at TEXT
 );
 
+CREATE INDEX IF NOT EXISTS idx_applications_status
+ON applications(status);
+
+CREATE INDEX IF NOT EXISTS idx_applications_submitted_at
+ON applications(submitted_at);
+
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY,
   application_id INTEGER NOT NULL REFERENCES applications(id),
@@ -42,6 +52,12 @@ CREATE TABLE IF NOT EXISTS events (
   note TEXT NOT NULL DEFAULT '',
   at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE INDEX IF NOT EXISTS idx_events_application_id
+ON events(application_id);
+
+CREATE INDEX IF NOT EXISTS idx_events_status
+ON events(status);
 
 CREATE TABLE IF NOT EXISTS screening_results (
   job_id INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
@@ -54,35 +70,65 @@ CREATE TABLE IF NOT EXISTS screening_results (
   reasons TEXT NOT NULL DEFAULT '[]',
   screened_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE INDEX IF NOT EXISTS idx_screening_eligibility
+ON screening_results(eligibility);
+
+
 """
-
-
 @contextmanager
 def connect():
     """One short-lived connection per request; commits only on success."""
-    conn = sqlite3.connect(os.getenv("NEXUS_DB", "nexus.db"))
+
+    db_path = Path(
+        os.getenv("NEXUS_DB", str(DEFAULT_DB_PATH))
+    ).expanduser()
+
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+
+    conn = sqlite3.connect(str(db_path), timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
 
     try:
-        conn.executescript(SCHEMA)
+        # Make schema creation and migrations one atomic operation.
+        conn.execute("BEGIN")
 
-        # Safely upgrade databases created before these columns existed.
-        columns = {
-            row["name"]
-            for row in conn.execute("PRAGMA table_info(jobs)")
-        }
+        try:
+            # Execute statements individually inside the transaction.
+            for statement in SCHEMA.split(";"):
+                if statement.strip():
+                    conn.execute(statement)
 
-        if "source_id" not in columns:
-            conn.execute(
-                "ALTER TABLE jobs ADD COLUMN source_id TEXT NOT NULL DEFAULT ''"
-            )
+            # Safely upgrade older databases.
+            columns = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(jobs)")
+            }
 
-        if "published_at" not in columns:
-            conn.execute(
-                "ALTER TABLE jobs ADD COLUMN published_at TEXT NOT NULL DEFAULT ''"
-            )
+            if "source_id" not in columns:
+                conn.execute(
+                    """
+                    ALTER TABLE jobs
+                    ADD COLUMN source_id TEXT NOT NULL DEFAULT ''
+                    """
+                )
 
+            if "published_at" not in columns:
+                conn.execute(
+                    """
+                    ALTER TABLE jobs
+                    ADD COLUMN published_at TEXT NOT NULL DEFAULT ''
+                    """
+                )
+
+            conn.commit()
+
+        except Exception:
+            conn.rollback()
+            raise
+
+        # Normal application operations.
         with conn:
             yield conn
 
